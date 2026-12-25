@@ -154,6 +154,32 @@ def record_vision_note(event: Any, message_text: str, enriched: str, image_paths
     return enriched
 
 
+def image_file_chips(rendered: str, attached: str) -> tuple[str, str] | None:
+    """A file-picker upload can arrive without native media. Keep the exact model-only
+    expansion separate, never guessing a boundary from a heading in the user's caption."""
+    from agent.context_references import parse_context_references
+    from gateway.session_display import _attachment_ref_for_media
+
+    root = (get_hermes_home() / "attachments").resolve()
+    chips, separator, caption = rendered.partition("\n\n")
+    lines = chips.splitlines()
+    changed = False
+    for index, line in enumerate(lines):
+        refs = parse_context_references(line, plugins=False)
+        if len(refs) != 1 or refs[0].raw != line or refs[0].kind != "file":
+            break
+        path = Path(refs[0].target)
+        if path.parent != root or path.is_symlink() or not path.is_file():
+            continue
+        ref = _attachment_ref_for_media(str(path))
+        if ref.startswith("@image:"):
+            lines[index] = ref
+            changed = True
+    if changed:
+        return rendered + attached, "\n".join(lines) + separator + caption
+    return None
+
+
 def durable_user_text(event: Any, message_text: Any) -> Any:
     """Authored text for the durable user row: the Discord note peeled off
     (``strip_discord_triggering_note``) and this event's vision note swapped for
@@ -161,6 +187,9 @@ def durable_user_text(event: Any, message_text: Any) -> Any:
     text. Both notes keep riding ``message_text`` and so the replay-only ``api_content`` sidecar."""
     from gateway.run_inbound import strip_discord_triggering_note
     text = strip_discord_triggering_note(event, message_text)
+    chips = getattr(event, "_gateway_image_file_chips", None)
+    if chips and isinstance(text, str) and text.endswith(chips[0]):
+        text = text.removesuffix(chips[0]) + chips[1]
     vision = getattr(event, "_gateway_vision_note", None)
     if not vision or not isinstance(text, str) or vision[0] not in text:
         return text

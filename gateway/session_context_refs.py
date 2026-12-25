@@ -5,6 +5,7 @@ model-switch and skills notes) and managed workers (``--safe-mode`` / ``--ignore
 which never pass the inbound step) all expand here. A local session's refusal is the turn's reply:
 its adapter delivers through settlement, so a side ``send`` would never reach the viewer.
 """
+import asyncio
 import logging
 import os
 from contextlib import suppress
@@ -89,7 +90,12 @@ async def authored_reference_context(runner, event, source, session_key, message
     if authored and message_text.endswith(authored):
         sender = rendered if api_text is None else render_reference_chips(authored, parse_context_references(authored))
         message_text = message_text.removesuffix(authored) + sender
-    return message_text, expanded.removeprefix(rendered.lstrip())
+    attached = expanded.removeprefix(rendered.lstrip())
+    if (source.platform == Platform.LOCAL and api_text is None and rendered.startswith("@file:")
+            and attached.startswith("\n\n--- Attached Context ---")):
+        from gateway.run_inbound_media import image_file_chips
+        event._gateway_image_file_chips = await asyncio.to_thread(image_file_chips, rendered, attached)
+    return message_text, attached
 
 
 async def managed_turn_text(authority, row, policy):

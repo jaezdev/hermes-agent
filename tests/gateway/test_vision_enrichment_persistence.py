@@ -164,6 +164,34 @@ async def test_stored_row_is_clean_and_sidecar_replays_byte_identical(
     assert captured[1]["input"][:len(captured[0]["input"])] == captured[0]["input"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caption", ["", "Compare this\n\n--- Attached Context ---\nmy own words"])
+async def test_image_file_chip_keeps_thumbnail_and_model_sidecar(tmp_path, monkeypatch, chat_agent, caption):
+    from unittest.mock import AsyncMock
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home()
+    uploads = home / "attachments"
+    uploads.mkdir(exist_ok=True)
+    image = uploads / ("test photo.jpg" if caption else "photo.jpg")
+    image.write_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00")
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+    runner = _runner()
+    runner._inbound_model_context_length = AsyncMock(return_value=8192)
+    source = SessionSource(platform=Platform.LOCAL, chat_id="desk", chat_type="dm", user_id="u1")
+    text = f"@file:`{image}`\n\n{caption}" if caption else f"@file:{image}"
+    event = MessageEvent(text=text, source=source)
+    model = await runner._prepare_inbound_message_text(event=event, source=source, history=[])
+    message, persist, ts = runner._hmwa_apply_message_timestamp(event, model)
+    assert "binary file, not inlined" in message
+    make_agent, _, db, sid = chat_agent
+    assert make_agent().run_conversation(message, conversation_history=[], task_id="t1",
+                                         persist_user_message=persist, persist_user_timestamp=ts)["completed"]
+    row = next(r for r in conversation(db, sid) if r["role"] == "user")
+    assert row["content"] == text.replace("@file:", "@image:", 1)
+    assert row["api_content"] == message
+
+
 def test_an_image_sidecar_sent_without_the_row_stamp_is_restamped_not_dropped():
     """Turned on after the turn, or another stamp: the description stays, under the row's own stamp."""
     from gateway.message_timestamps import format_message_timestamp, render_user_content_with_timestamp
